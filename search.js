@@ -11,17 +11,27 @@ search.get('/', async (req, res) => {
     return res.status(400).json({ error: 'Provide a search key in the key query parameter.' });
   }
 
+  let darazJson, hamroBazarJson;
+
   try {
-    const darazJson = await scrapeDaraz(searchKey.trim());
-    const hamroBazar = await scrapeHamroBazar(searchKey.trim());
-    return res.json({
-      'daraz': darazJson,
-      'hamroBazar': hamroBazar,
-    });
+    darazJson = await scrapeDaraz(searchKey.trim());
   } catch (error) {
     console.error('Daraz search failed:', error.message);
-    return res.status(502).json({ error: 'Could not fetch search results from Daraz.' });
   }
+
+  // try {
+  //   hamroBazarJson = await scrapeHamroBazar(searchKey.trim());
+  // } catch (error) {
+  //   console.error('HamroBazaar search failed:', error.message);
+  // }
+
+  if(!darazJson){
+    return res.status(502).json({ error: 'Could not fetch search results from any site.' });
+  }
+
+  return res.json({
+    'daraz': darazJson,
+  });
 });
 
 export default search;

@@ -15,6 +15,7 @@ signup.post('/', async (req, res) => {
     password,
     options: {
       data: { name },
+      emailRedirectTo: 'http://localhost:3000',
     }
   });
 
@@ -22,9 +23,14 @@ signup.post('/', async (req, res) => {
     return res.status(400).json({ error: error.message });
   }
 
+  if (data.user?.identities?.length === 0) {
+    return res.status(409).json({ error: 'An account with this email already exists.' });
+  }
+
   return res.status(201).json({
     message: 'Signup Successful.',
     user: data.user,
+    session: data.session,
   })
 });
 
