@@ -15,7 +15,7 @@ signup.post('/', async (req, res) => {
     password,
     options: {
       data: { name },
-      emailRedirectTo: 'http://localhost:3000',
+      emailRedirectTo: process.env.FRONTEND_URL || 'http://localhost:3000',
     }
   });
 

@@ -10,7 +10,7 @@ The service is a single Node.js process. It does not contain a frontend, backgro
 
 | Layer | Technology | Role |
 |---|---|---|
-| Runtime | Node.js, ECMAScript modules | Runs the server and scraper code. The current code uses native `fetch` and `AbortController`, so use Node.js 18 or newer. |
+| Runtime | Node.js, ECMAScript modules | Runs the server and scraper code. The package requires Node.js 22 or newer. |
 | HTTP server | Express 5 | Routes, JSON request parsing, CORS headers, and middleware. |
 | Authentication and data | Supabase Auth, PostgreSQL, `@supabase/supabase-js` | Signup, login, bearer-token verification, search-history inserts, and popular-search RPC calls. |
 | External HTTP | Axios | Calls Daraz catalog, review, and Hamrobazaar endpoints. Gemini is called with native `fetch`. |
@@ -32,7 +32,7 @@ Dependencies are declared in `package.json` and pinned through `package-lock.jso
 
 ## Run and configure
 
-Install dependencies with `npm install`; run the development server with `npm start`. The current `start` script invokes `nodemon server.js`. The server listens on `PORT`, defaulting to `8000`.
+Install dependencies with `npm install`; run the production server with `npm start` and the local auto-reloading development server with `npm run dev`. The server listens on `PORT`, defaulting to `8000` locally; Render supplies its own port.
 
 Copy the variable names from `.env.example` into the ignored local `.env` file and supply values there. Do not commit `.env` or expose `GEMINI_API_KEY` to browser code. On a deployed host, define the same variables in its secret/environment configuration.
 
@@ -44,6 +44,7 @@ Copy the variable names from `.env.example` into the ignored local `.env` file a
 | `SUPABASE_SERVICE_ROLE_KEY` | Required to persist AI training records | Server-only Supabase service-role secret used by the admin client to insert rows into the locked-down training table. Without it, analysis still succeeds but `trainingDataSaved` is `false`. |
 | `GEMINI_API_KEY` | Required for review analysis | Server-side credential sent in the `x-goog-api-key` header. If missing, a request with written comments returns `503`; no-comment requests skip Gemini. |
 | `GEMINI_MODEL` | No | Gemini model ID; defaults to `gemini-3.5-flash-lite`. |
+| `FRONTEND_URL` | No | Signup confirmation redirect URL; defaults to `http://localhost:3000`. Add the production frontend URL to Supabase Auth's allowed redirect URLs. |
 
 `npm test` is currently a placeholder that exits with an error; there is no automated test suite in this repository.
 
