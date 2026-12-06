@@ -13,4 +13,15 @@ const supabase = createClient(
     supabaseKey
 );
 
+const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const supabaseAdmin = serviceRoleKey
+    ? createClient(supabaseUrl, serviceRoleKey, {
+        auth: {
+            autoRefreshToken: false,
+            persistSession: false,
+        },
+    })
+    : null;
+
 export default supabase;
+export { supabaseAdmin };

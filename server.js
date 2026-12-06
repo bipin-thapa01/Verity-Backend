@@ -24,6 +24,11 @@ server.use(identifyUser);
 
 const port = process.env.PORT || 8000;
 
+server.get('/health', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(200).json({ status: 'ok' });
+});
+
 server.get('/', (req, res) => {
   res.json({ message: 'Server is running.', user: req.user ?? null });
 })

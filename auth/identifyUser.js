@@ -19,6 +19,7 @@ const identifyUser = async (req, res, next) => {
     }
 
     req.user = data.user;
+    req.accessToken = accessToken;
     return next();
   } catch (error) {
     console.error('Unable to verify access token:', error.message);
