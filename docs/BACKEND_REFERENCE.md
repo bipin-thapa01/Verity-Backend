@@ -86,6 +86,33 @@ Returns the authenticated Supabase user. The route relies on the global optional
 
 **Response `401`:** `{ "error": "You must be logged in." }` when the request has no verified user.
 
+### `GET /api/me/search-history?limit=20&offset=0`
+
+Returns the current user's searches in reverse chronological order. Requires `Authorization: Bearer <Supabase access token>`. The email filter comes from the verified token, not from a request parameter. `limit` defaults to `20` and is capped at `100`; `offset` defaults to `0`.
+
+**Response `200`:**
+
+```json
+{
+  "history": [
+    { "id": 1, "key": "jacket", "created_at": "2026-12-07T12:00:00+00:00" }
+  ],
+  "pagination": { "limit": 20, "offset": 0, "total": 1, "hasMore": false }
+}
+```
+
+**Errors:** `401` when not authenticated; `400` for invalid pagination or an account without an email; `500` if the history query fails. Apply `supabase/get_popular_searches.sql` to install the own-history SELECT policy.
+
+### `PATCH /api/me`
+
+Updates the authenticated user's display name, password, or both. Requires `Authorization: Bearer <Supabase access token>` and a JSON body containing only `name` and/or `password`:
+
+```json
+{ "name": "New Name", "password": "a-new-password" }
+```
+
+Email changes are not supported; requests containing `email` or `mail` are rejected. **Success `200`:** `{ "message": "Profile updated successfully.", "user": <updated Supabase user> }`. **Errors:** `400` for invalid/unsupported fields or Supabase validation errors; `401` for an invalid/expired token; `502` if Supabase Auth is unavailable.
+
 ### `POST /api/signup`
 
 Creates an account through Supabase Auth. JSON body:
@@ -121,7 +148,7 @@ Authenticates with Supabase password auth. JSON body:
 
 ### `GET /api/search?key=<query>`
 
-Searches Daraz Nepal catalog and returns product cards. `key` must be a non-empty string. If authenticated, it attempts to insert `{ email, key }` into `public.search_history` before scraping. History insertion is best-effort: an insert failure is logged and does not fail the product search. Anonymous searches are not recorded.
+Searches Daraz Nepal and Hamrobazaar and returns product cards. `key` must be a non-empty string. Every search increments the normalized global count. Authenticated requests also attempt a new `{ email, key }` insert into `public.search_history`, including repeated searches by the same user; anonymous requests do not create history rows. If the history insert fails, the route still attempts to increment the global count. Apply `supabase/get_popular_searches.sql` to the deployed Supabase project to allow repeated history rows and create the count RPC and trigger.
 
 Example:
 
@@ -171,7 +198,7 @@ Returns up to six globally popular normalized search terms and their counts. It 
 }
 ```
 
-Empty history returns `{ "popularSearches": [] }`. An RPC/schema/cache/database failure returns `500` with `{ "error": "Could not load popular searches." }`; details are written to the backend log.
+No recorded searches returns `{ "popularSearches": [] }`. The counts include anonymous and authenticated searches, while anonymous searches do not appear in individual history. An RPC/schema/cache/database failure returns `500` with `{ "error": "Could not load popular searches." }`; details are written to the backend log.
 
 The endpoint calls `public.get_popular_searches()`. Its implementation and the summary table/trigger are in `supabase/get_popular_searches.sql`. That SQL must already have been run in the correct Supabase project.
 
@@ -249,9 +276,11 @@ If Daraz returns no written comments, the backend skips Gemini and returns `200`
 | `400` | `INVALID_ITEM_URL` | Missing, malformed, non-Daraz, or non-product URL. |
 | `422` | `REVIEWS_PAGE_LIMIT` | Product exceeds the 100-page review-fetch limit. |
 | `429` | `GEMINI_RATE_LIMIT` | Gemini rejected the request due to quota/rate limits. |
+| `502` | `DARAZ_REVIEWS_RESPONSE_INVALID` | Daraz returned an unsupported review response shape. |
 | `502` | `DARAZ_REVIEWS_FAILED` | Daraz request failed or returned an unexpected review payload. |
 | `502` | `GEMINI_UPSTREAM_ERROR` / `GEMINI_INVALID_RESPONSE` / `GEMINI_ANALYSIS_FAILED` | Gemini failed or returned unusable analysis. |
 | `503` | `AI_NOT_CONFIGURED` | Written comments exist but `GEMINI_API_KEY` is missing. |
+| `503` | `DARAZ_REVIEWS_BLOCKED` | Daraz returned an anti-bot validation challenge for the review request. |
 | `504` | `DARAZ_TIMEOUT` | Daraz review request timed out. |
 | `504` | `GEMINI_TIMEOUT` | Gemini analysis timed out. |
 
@@ -276,18 +305,21 @@ This score is not a verified probability of authenticity or seller integrity. Ge
 ### Authentication and search history
 
 1. `identifyUser` reads `Authorization` if present and verifies the access token with Supabase Auth `getUser`.
-2. On authenticated `/api/search`, the route creates a Supabase client with that bearer token and attempts an insert into `search_history` using the verified email and trimmed key.
-3. `created_at` is expected to be supplied by a database default. Anonymous search is supported but has no history row.
+2. On every authenticated `/api/search` request, the route creates a Supabase client with that bearer token and attempts a new insert into `search_history` using the verified email and trimmed key. Repeated searches are separate history rows; the insert trigger increments the popular-search count.
+3. Anonymous searches call `public.increment_search_count()` directly and do not create a history row. If an authenticated history insert fails, the route also attempts this RPC so the search can still count.
+4. `GET /api/me/search-history` selects only the verified user's own rows; the SQL migration installs the corresponding RLS SELECT policy.
+5. `created_at` is expected to be supplied by a database default.
 
 ### Popular searches
 
-1. The migration locks `search_history`, drops the accidental unique-email constraint, rebuilds `search_term_counts`, and installs an insert trigger.
-2. The trigger lowercases/trims each new search and increments its aggregate count.
-3. The security-definer RPC returns the six highest counts, ordered by count then key. Direct reads of the summary table are revoked; only aggregate output is exposed through the RPC.
+1. The migration locks `search_history`, drops the accidental unique email and key constraints or standalone indexes, enables RLS, installs an own-email SELECT policy, and backfills missing aggregate keys from existing history rows without resetting counts already recorded (including anonymous searches).
+2. `public.increment_search_count(search_key)` lowercases/trims a key and inserts or increments its aggregate row. It is granted to anonymous and authenticated roles; direct reads of the summary table remain revoked.
+3. The `search_history` insert trigger calls the same increment function, so authenticated inserts count once. Anonymous searches call it directly and are not added to `search_history`.
+4. The security-definer `get_popular_searches()` RPC returns the six highest counts, ordered by count then key.
 
 ### Product search
 
-`GET /api/search` calls Daraz catalog with `ajax=true`, page number, and the search key. The scraper maps selected fields and calculates the initial `trustScore`. Hamrobazaar is not currently part of the active response path.
+`GET /api/search` calls Daraz and Hamrobazaar concurrently, maps the available product fields, and returns whichever source succeeds. Every request also updates the aggregate search count; only authenticated searches are recorded in user history.
 
 ### Detailed analysis
 
@@ -302,14 +334,14 @@ This score is not a verified probability of authenticity or seller integrity. Ge
 
 ### `server.js` — application entry point
 
-Creates the Express app, installs CORS and JSON parsing, mounts global user identification, defines the root and `/api/me` routes, mounts auth/search routers, and listens on the configured port.
+Creates the Express app, installs CORS and JSON parsing, mounts global user identification, defines the root route, mounts signup/login/me/search routers, and listens on the configured port.
 
 | Binding | Purpose |
 |---|---|
 | `server` | Express application instance. |
 | `port` | `PORT` or default `8000`. |
 | `req`, `res`, `next` | Express request, response, and middleware continuation in CORS. |
-| `login`, `signup`, `search`, `identifyUser` | Imported route/middleware modules. |
+| `login`, `signup`, `me`, `search`, `identifyUser` | Imported route/middleware modules. |
 
 ### `search.js` — search and analysis API routes
 
@@ -460,7 +492,7 @@ Inserts a successful analysis capture into `public.ai_review_analysis_training` 
 
 ### `supabase/get_popular_searches.sql` — database setup and aggregate maintenance
 
-Creates/rebuilds the `public.search_term_counts` aggregate, installs the `search_history` insert trigger, and defines `public.get_popular_searches()`. It also drops the `search_history_email_key` uniqueness constraint so one user's email can appear on multiple history rows while leaving any email foreign key intact.
+Creates/rebuilds the `public.search_term_counts` aggregate, installs the `search_history` insert trigger, and defines `public.increment_search_count(text)` and `public.get_popular_searches()`. It drops the `search_history_email_key` and `search_history_key_key` unique constraints and standalone unique indexes, if present, so one user can save repeated searches while leaving any email foreign key intact. Anonymous searches call the increment RPC directly; the history trigger uses it for authenticated searches.
 
 | SQL binding | Purpose |
 |---|---|
@@ -469,9 +501,9 @@ Creates/rebuilds the `public.search_term_counts` aggregate, installs the `search
 | `normalized_key` | Trigger-local lowercased/trimmed search key. |
 | `NEW.key` | Search key from the row that fired the trigger. |
 
-The migration takes a transaction-level table lock during backfill/trigger setup, truncates and rebuilds only the derived summary table, then sends `NOTIFY pgrst, 'reload schema'`. It does not delete rows from `search_history`. Apply it in Supabase SQL Editor; this repository does not run migrations automatically.
+The migration takes a transaction-level table lock during backfill/trigger setup, preserves existing aggregate counts, then sends `NOTIFY pgrst, 'reload schema'`. It does not delete rows from `search_history`. Apply it in Supabase SQL Editor; this repository does not run migrations automatically.
 
-`public.search_history` is expected to exist before this script runs. The application expects its `email` and `key` columns; the existing table also has an ID and creation timestamp, with `created_at` normally supplied by a database default. The migration drops the known `search_history_email_key` unique constraint so each user can have many history entries; it does not create the history table or its email foreign key.
+`public.search_history` is expected to exist before this script runs. The application expects its `email` and `key` columns; the existing table also has an ID and creation timestamp, with `created_at` normally supplied by a database default. The migration drops the known `search_history_email_key` and `search_history_key_key` unique constraints or indexes so searches can be repeated; it does not create the history table or its email foreign key.
 
 `supabase/create_ai_review_analysis_training.sql` is separate from this migration. It creates the training capture table and indexes, enables RLS, removes public/anonymous/authenticated table access, and permits inserts by `service_role` only.
 
@@ -481,6 +513,6 @@ The migration takes a transaction-level table lock during backfill/trigger setup
 - Popular-search RPC execution is granted to `anon` and `authenticated`; it returns aggregate keys/counts, not individual history rows.
 - `productSignals` in the detailed-analysis request are supplied by the frontend and are not independently verified server-side. Treat resulting scores as informational, not security or financial decisions.
 - A successful Daraz response can still take time because every available review page is fetched before Gemini is called. Gemini is one outbound model request per non-empty product analysis; the service uses one configured API key and returns quota errors rather than rotating keys.
-- Daraz's review endpoint and payload are external dependencies and may change. The scraper intentionally maps a narrow set of fields, but the parser still depends on `success`, `model.items`, and pagination metadata.
+- Daraz's review endpoint and payload are external dependencies and may change. The scraper maps its expected `success`, `model.items`, and pagination metadata shape and reports validation challenges as `DARAZ_REVIEWS_BLOCKED`.
 - The frontend should send `Authorization: Bearer <access-token>` on login-aware searches. It should never send or receive the Supabase publishable secret or Gemini API key.
 - The server currently has no request rate limiter, response cache, centralized error middleware, logging framework, or graceful-shutdown handler.

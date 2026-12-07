@@ -5,6 +5,22 @@ const PAGE_SIZE = 20;
 const MAX_PAGES = 100;
 const PAGE_CONCURRENCY = 3;
 
+const makeReviewResponseError = (data) => {
+  const responseCode = Array.isArray(data?.ret) ? data.ret[0] : null;
+  const challengeUrl = data?.data?.url;
+  const blockedByValidation = responseCode === 'FAIL_SYS_USER_VALIDATE'
+    || (typeof challengeUrl === 'string' && /\/punish\?|captcha/i.test(challengeUrl));
+
+  const error = new Error(
+    blockedByValidation
+      ? 'Daraz is blocking automated review requests with its validation challenge.'
+      : 'Daraz returned an unexpected reviews response.',
+  );
+  error.code = blockedByValidation ? 'DARAZ_REVIEWS_BLOCKED' : 'DARAZ_REVIEWS_RESPONSE_INVALID';
+  error.upstreamCode = responseCode;
+  return error;
+};
+
 const fetchReviewPage = async (itemId, pageNo) => {
   const { data } = await axios.get(REVIEW_API, {
     params: {
@@ -22,7 +38,7 @@ const fetchReviewPage = async (itemId, pageNo) => {
   });
 
   if (data?.success !== true || !Array.isArray(data?.model?.items)) {
-    throw new Error('Daraz returned an unexpected reviews response.');
+    throw makeReviewResponseError(data);
   }
 
   return data.model;

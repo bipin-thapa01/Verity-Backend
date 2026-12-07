@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from "express";
 import login from './auth/login.js';
 import signup from './auth/signup.js';
+import me from './auth/me.js';
 import search from './search.js';
 import identifyUser from './auth/identifyUser.js';
 
@@ -33,16 +34,9 @@ server.get('/', (req, res) => {
   res.json({ message: 'Server is running.', user: req.user ?? null });
 })
 
-server.get('/api/me', (req, res) => {
-  if (!req.user) {
-    return res.status(401).json({ error: 'You must be logged in.' });
-  }
-
-  return res.json({ user: req.user });
-});
-
 server.use('/api/signup', signup);
 server.use('/api/login', login);
+server.use('/api/me', me);
 server.use('/api/search', search);
 
 server.listen(port, '0.0.0.0',

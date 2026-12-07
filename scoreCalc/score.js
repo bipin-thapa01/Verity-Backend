@@ -21,5 +21,15 @@ export function trustScore(item, prior = 4.2) {
   if (sold >= 50) { const r = reviews / sold; checks.push(r > 0.6 ? 0.4 : r < 0.01 ? 0.7 : 1); }
   const integrity = checks.length ? checks.reduce((a, b) => a + b) / checks.length : 0.7;
 
-  return +(quality * (0.5 + 0.5 * integrity) * (0.4 + 0.6 * evidence)).toFixed(3);
+  const productSignalsScore = quality * (0.5 + 0.5 * integrity) * (0.4 + 0.6 * evidence);
+  const condition = Number(item.condition);
+
+  // Hamrobazaar conditions are 1 = brand new, 2 = like new, 3 = used,
+  // and 4 = not working. Lower condition numbers indicate a better condition.
+  if (Number.isInteger(condition) && condition >= 1 && condition <= 4) {
+    const conditionScore = (4 - condition) / 3;
+    return +(productSignalsScore * 0.7 + conditionScore * 0.3).toFixed(3);
+  }
+
+  return +productSignalsScore.toFixed(3);
 }

@@ -2,12 +2,24 @@ import { Router } from 'express';
 import { createClient } from '@supabase/supabase-js';
 import supabase from './config/supabase.js';
 import scrapeDaraz from './scrapers/daraz.js';
+import scrapeHamroBazar from './scrapers/hamroBazar.js';
 import scrapeDarazReviews from './scrapers/darazReviews.js';
 import analyzeDarazReviews from './analysis/geminiReviewAnalysis.js';
 import { trustScore as calculateProductSignalsScore } from './scoreCalc/score.js';
 import saveAIReviewRun from './training/saveAIReviewRun.js';
 
 const search = Router();
+
+const incrementSearchCount = async (key) => {
+  try {
+    const { error } = await supabase.rpc('increment_search_count', { search_key: key });
+    if (error) {
+      console.error('Unable to increment search count:', error.message);
+    }
+  } catch (error) {
+    console.error('Unable to increment search count:', error.message);
+  }
+};
 
 search.get('/popular', async (req, res) => {
   try {
@@ -162,7 +174,17 @@ search.post('/detailed-analysis', async (req, res) => {
       return res.status(422).json({ error: error.message, code: error.code });
     }
 
-    console.error('Daraz detailed analysis review fetch failed:', error.message);
+    console.error('Daraz detailed analysis review fetch failed:', {
+      code: error.code,
+      upstreamCode: error.upstreamCode,
+      message: error.message,
+    });
+    if (error.code === 'DARAZ_REVIEWS_BLOCKED') {
+      return res.status(503).json({
+        error: 'Daraz is temporarily blocking review requests. Try again later.',
+        code: error.code,
+      });
+    }
     if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
       return res.status(504).json({
         error: 'Daraz took too long to return product reviews. Please try again.',
@@ -172,7 +194,7 @@ search.post('/detailed-analysis', async (req, res) => {
 
     return res.status(502).json({
       error: 'Could not fetch reviews from Daraz. Please try again later.',
-      code: 'DARAZ_REVIEWS_FAILED',
+      code: error.code || 'DARAZ_REVIEWS_FAILED',
     });
   }
 });
@@ -184,6 +206,9 @@ search.get('/', async (req, res) => {
     return res.status(400).json({ error: 'Provide a search key in the key query parameter.' });
   }
 
+  const normalizedSearchKey = searchKey.trim();
+  let historyInsertSucceeded = false;
+
   if (req.user?.email && req.accessToken) {
     try {
       const userSupabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_PUBLISHABLE_KEY, {
@@ -191,31 +216,47 @@ search.get('/', async (req, res) => {
       });
       const { error } = await userSupabase.from('search_history').insert({
         email: req.user.email,
-        key: searchKey.trim(),
+        key: normalizedSearchKey,
       });
 
       if (error) {
         console.error('Unable to save search history:', error.message);
+      } else {
+        historyInsertSucceeded = true;
       }
     } catch (error) {
       console.error('Unable to save search history:', error.message);
     }
   }
 
-  let darazJson;
-
-  try {
-    darazJson = await scrapeDaraz(searchKey.trim());
-  } catch (error) {
-    console.error('Daraz search failed:', error.message);
+  // Successful authenticated inserts are counted by the database trigger.
+  // Anonymous searches, and failed history inserts, use the aggregate RPC.
+  if (!historyInsertSucceeded) {
+    await incrementSearchCount(normalizedSearchKey);
   }
 
-  if(!darazJson){
+  const [darazResult, hamroResult] = await Promise.allSettled([
+    scrapeDaraz(normalizedSearchKey),
+    scrapeHamroBazar(normalizedSearchKey),
+  ]);
+
+  const darazJson = darazResult.status === 'fulfilled' ? darazResult.value : null;
+  const hamroJson = hamroResult.status === 'fulfilled' ? hamroResult.value : null;
+
+  if (darazResult.status === 'rejected') {
+    console.error('Daraz search failed:', darazResult.reason.message);
+  }
+  if (hamroResult.status === 'rejected') {
+    console.error('Hamrobazaar search failed:', hamroResult.reason.message);
+  }
+
+  if (!darazJson && !hamroJson) {
     return res.status(502).json({ error: 'Could not fetch search results from any site.' });
   }
 
   return res.json({
-    'daraz': darazJson,
+    daraz: darazJson ?? [],
+    hamrobazaar: hamroJson ?? [],
   });
 });
 
